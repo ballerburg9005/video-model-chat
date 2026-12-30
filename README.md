@@ -41,7 +41,7 @@ pip install -r requirements.txt
 python bridge.py fetch
 
 # Inspect indexes and every safetensors header without loading tensors.
-python bridge.py inspect
+python bridge.py inspect --hash
 
 # Interactive text directly to the video-trained checkpoint.
 python bridge.py chat
@@ -99,10 +99,16 @@ These are arithmetic estimates, **not measured 3090 performance**. Defaults: nat
 python -m unittest -v
 ```
 
-The standard-library tests exercise actual prompt format, context window management, text-only enforcement, generation argument validation, tensor-index checks and truncation detection. `inspect --metadata-only` validates the official config/index before downloading the large shards; regular `inspect` additionally checks every shard header and byte range. These checks are structural and not a cryptographic proof of a manually supplied checkpoint's identity. The pinned fetch uses the official Hub artifact.
+The standard-library tests exercise actual prompt format, context window management, text-only enforcement, generation argument validation, tensor-index checks and truncation detection. `inspect --metadata-only` validates the official config/index before downloading the large shards; regular `inspect` additionally checks every shard header and byte range. The pinned fetch and optional `inspect --hash` also verify SHA256 digests of all three original weights shards and the tokenizer model against the Hub revision metadata. Without `--hash`, checks are structural only.
 
 The separate `smoke_tiny.py` runs real Transformers load/generate/score on a small **random** Llama with the official VILA-U tokenizer to test the bridge plumbing on CPUs. It is not a semantic evaluation and never claims the randomly initialized weights are VILA-U.
 
 ## Source and licenses
 
 Bridge code is MIT. Model weights stay at Hugging Face; upstream model card identifies the checkpoint as MIT. Respect any upstream model and dataset restrictions. No weights, tokens, credentials, or server configuration are committed.
+
+### Optional constrained CPU smoke test
+
+With Ollama installed (0.6.4 or newer with safetensors import and Q2_K support), `bash smoke_ollama.sh` converts the exact local `llm/` checkpoint to a Q2_K GGUF and performs one short raw-prompt completion. It starts and stops its **own** loopback-only Ollama process at port 18765 and uses `.smoke/models`, not your usual Ollama store. It needs approximately 30 GB additional free disk space during conversion and several GiB of RAM; conversion/inference may be very slow. Use the native BF16 bridge on the 3090 for quality. Q2_K is only a low-memory smoke-test path, not an equivalent numerical reproduction of BF16.
+
+On a shared Linux host, run the script within a dedicated CPU/memory-limited job rather than competing with production services. The returned answer, if successful, is saved in `.smoke/response.json`.

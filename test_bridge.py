@@ -1,6 +1,9 @@
 import json
 import struct
 import tempfile
+import threading
+import urllib.request
+import urllib.error
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -63,6 +66,44 @@ class BridgeTests(unittest.TestCase):
                        (1,.7,0,None), (1,.7,.9,-1), (1,3,.9,None)):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 bridge.generation_options(*values)
+
+    def test_loopback_api(self):
+        # Capture the actual handler and serve it on an OS-assigned port.
+        orig = bridge.ThreadingHTTPServer
+        ready = threading.Event()
+        box = {}
+        def bind(address, handler):
+            self.assertEqual(address[0], "127.0.0.1")
+            server = orig(("127.0.0.1", 0), handler)
+            box["server"] = server
+            ready.set()
+            return server
+        with patch.object(bridge, "ThreadingHTTPServer", bind):
+            thread = threading.Thread(target=bridge.serve, args=(FakeCore(), 0), daemon=True)
+            thread.start()
+            self.assertTrue(ready.wait(5))
+            server = box["server"]
+            base = "http://127.0.0.1:" + str(server.server_address[1])
+            try:
+                def post(payload):
+                    req = urllib.request.Request(base + "/v1/chat/completions",
+                        data=json.dumps(payload).encode(),
+                        headers={"Content-Type": "application/json"})
+                    return json.load(urllib.request.urlopen(req, timeout=5))
+                self.assertEqual(json.load(urllib.request.urlopen(base+"/health", timeout=5))["status"],"ok")
+                payload = {"model":bridge.MODEL_ID,"messages":[{"role":"user","content":"Hello"}],"max_tokens":5}
+                out = post(payload)
+                self.assertEqual(out["choices"][0]["message"]["content"], "answer")
+                self.assertEqual(out["usage"]["completion_tokens"], 1)
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    post({**payload, "stream":True})
+                self.assertEqual(err.exception.code,400)
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    post({**payload, "model":"other"})
+                self.assertEqual(err.exception.code,400)
+            finally:
+                server.shutdown()
+                thread.join(5)
 
     def test_safetensors_header_truncation(self):
         with tempfile.TemporaryDirectory() as d:

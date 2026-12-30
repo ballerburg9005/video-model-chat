@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Text-only access to the shared, video-trained VILA-U transformer."""
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -13,6 +14,12 @@ from pathlib import Path
 
 REPO = "mit-han-lab/vila-u-7b-256"
 REVISION = "91f97e4b4746e6c2a27a168726ff5a2b9fe0d850"
+SHA256 = {
+    "model-00001-of-00003.safetensors": "6a98355c89469097791d183eee4b6645bacd23f6dd4812cd5fe07616bc646070",
+    "model-00002-of-00003.safetensors": "f34b04257f386fb9785382ec5bc28bdc3db9e54514ceb590ac7d22226471b459",
+    "model-00003-of-00003.safetensors": "7b124fff2cb7b2d696f7fc99b25404d1bfd82b72b408b6f1a4f707214a9dc283",
+    "tokenizer.model": "7aedb3582ecda9fa99ee9242c17a9658f6744db083ee6ebdc8fb14857f84d220",
+}
 ROOT = Path(os.environ.get("VILA_U_DIR", ".models/vila-u-7b-256/llm"))
 SYSTEM = (
     "A chat between a curious user and an artificial intelligence assistant. "
@@ -103,7 +110,9 @@ def header(path):
     return tensors
 
 
-def audit(path, metadata_only=False):
+def audit(path, metadata_only=False, verify_hashes=False):
+    if metadata_only and verify_hashes:
+        raise ValueError("Cannot verify full hashes with --metadata-only.")
     cfg = read_json(path / "config.json")
     index = read_json(path / "model.safetensors.index.json")
     if cfg.get("model_type") != "llama" or cfg.get("architectures") != ["LlamaForCausalLM"]:
@@ -142,12 +151,21 @@ def audit(path, metadata_only=False):
                 file_bytes += b-a
         if file_bytes != index["metadata"]["total_size"]:
             raise ValueError("Tensor byte count mismatch.")
+    if verify_hashes:
+        for name, expected_hash in SHA256.items():
+            digest = hashlib.sha256()
+            with (path / name).open("rb") as f:
+                for block in iter(lambda: f.read(8 * 1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != expected_hash:
+                raise ValueError(f"SHA256 mismatch: {name}")
     return {
         "source": REPO, "revision": REVISION,
         "parameter_count_from_index": index["metadata"]["total_size"] // 2,
         "tensor_count": len(expected), "shards": shards,
         "weight_gib_bf16": index["metadata"]["total_size"] / 2**30,
         "verified_shard_headers": not metadata_only,
+        "verified_weight_sha256": verify_hashes,
         "vision_modules_loaded": 0,
     }
 
@@ -158,7 +176,7 @@ def fetch(path):
         raise ValueError("fetch destination must end in /llm")
     snapshot_download(repo_id=REPO, revision=REVISION, local_dir=str(path.parent),
                       allow_patterns=["llm/*"], max_workers=3)
-    print(json.dumps(audit(path), indent=2))
+    print(json.dumps(audit(path, verify_hashes=True), indent=2))
 
 
 class HFCore:
@@ -415,6 +433,7 @@ def main(argv=None):
     sub.add_parser("fetch", help="Download only the pinned llm/ subfolder.")
     inspect = sub.add_parser("inspect", help="Check language checkpoint index and safetensors headers.")
     inspect.add_argument("--metadata-only", action="store_true")
+    inspect.add_argument("--hash", action="store_true", help="Verify original weight and tokenizer SHA256 digests.")
     for mode in ("chat", "ask", "complete"):
         c = sub.add_parser(mode, help={"chat": "Interactive chat", "ask": "Single question",
                                        "complete": "Raw text continuation (no conversation template)"}[mode])
@@ -435,7 +454,7 @@ def main(argv=None):
             fetch(args.model_dir)
             return
         if args.command == "inspect":
-            print(json.dumps(audit(args.model_dir, args.metadata_only), indent=2))
+            print(json.dumps(audit(args.model_dir, args.metadata_only, args.hash), indent=2))
             return
         if args.allow_other_llama:
             print("DEVELOPMENT MODEL OVERRIDE: not verified VILA-U weights", file=sys.stderr)

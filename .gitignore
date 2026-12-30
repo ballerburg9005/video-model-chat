@@ -5,3 +5,7 @@ __pycache__/
 *.gguf
 *.safetensors
 *.log
+.smoke/
+.upstream/
+.wheels/
+.download.py
