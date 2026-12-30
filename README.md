@@ -1,6 +1,9 @@
 # video-model-chat
 
-A **text-only bridge into the actual language transformer of a released video generation model**, not an external chatbot describing videos.
+Text-only bridges into the **actual neural networks of released video generation models**, not an external chatbot describing videos.
+
+- **VILA-U**: native video-trained language transformer and text output head (below).
+- **Wan2.2 TI2V 5B**: experimental direct DiT latent readout, no VAE or pixels. [Wan installation, chat, algorithm and controls](WAN_DIT.md).
 
 ## Selected checkpoint
 
@@ -22,7 +25,7 @@ Excluded: visual tokens / RQTransformer / vision tower /
 
 Sources: [video and text inference upstream](https://github.com/mit-han-lab/vila-u/blob/4ea42ead2ce22b035ee74c7966eed245bca3e927/vila_u/model/vila_u_arch.py#L594), [conversation template](https://github.com/mit-han-lab/vila-u/blob/4ea42ead2ce22b035ee74c7966eed245bca3e927/vila_u/conversation.py#L106), [released language weights](https://huggingface.co/mit-han-lab/vila-u-7b-256/tree/91f97e4b4746e6c2a27a168726ff5a2b9fe0d850/llm).
 
-This is not a claim that the model has an inner monologue, that it is simulating a video during text-only inference, or that its answers necessarily exhibit superior physical/social understanding. The original LLM priors, vision-language training and video training cannot be disentangled by a single conversation. VILA-U generates short, low-resolution frame sequences, not modern high-fidelity video. Ordinary diffusion models (e.g. Wan or HunyuanVideo) are a different case: their denoisers have no native text output head. A text encoder alone is not the denoiser. This project intentionally selects a model whose native language head solves that interface problem.
+This is not a claim that the model has an inner monologue, that it is simulating a video during text-only inference, or that its answers necessarily exhibit superior physical/social understanding. The original LLM priors, vision-language training and video training cannot be disentangled by a single conversation. VILA-U generates short, low-resolution frame sequences, not modern high-fidelity video. Ordinary diffusion models (e.g. Wan or HunyuanVideo) are a different case: their denoisers have no native text output head. A text encoder alone is not the denoiser. The VILA-U bridge selects a model whose native language head solves that interface problem. The [separate Wan experiment](WAN_DIT.md) instead ranks text hypotheses with the denoiser itself.
 
 ## Run on your RTX 3090 (Linux)
 
