@@ -9,6 +9,33 @@ port="${SMOKE_PORT:-18765}"
 work="$(pwd)/.smoke"
 mkdir -p "$work"
 python3 bridge.py --model-dir "$model_dir" inspect --hash > "$work/checkpoint.json"
+# Ollama 0.6.4 panics when additional_special_tokens contains strings.
+# Use an isolated staging directory with hardlinked weights and an equivalent
+# object-form token map; never alter the official checkpoint or token IDs.
+python3 - "$model_dir" "$work/import" <<'PY_STAGE'
+import json, os, pathlib, shutil, sys
+source, stage = map(pathlib.Path, sys.argv[1:])
+stage.mkdir(parents=True, exist_ok=True)
+for path in source.iterdir():
+    if not path.is_file() or path.suffix not in (".json", ".model", ".safetensors"):
+        continue
+    target = stage / path.name
+    if path.name == "special_tokens_map.json":
+        obj = json.loads(path.read_text())
+        obj["additional_special_tokens"] = [
+            {"content": t, "lstrip": False, "rstrip": False, "normalized": False, "single_word": False}
+            if isinstance(t, str) else t for t in obj["additional_special_tokens"]
+        ]
+        target.write_text(json.dumps(obj))
+    elif not target.exists():
+        try:
+            os.link(path, target)
+        except OSError:
+            shutil.copy2(path, target)
+    else:
+        if path.stat().st_size != target.stat().st_size:
+            raise RuntimeError(f"Stale staged file: {target}; remove staging directory and retry.")
+PY_STAGE
 python3 - "$port" <<'PY'
 import socket, sys
 with socket.socket() as s:
@@ -31,7 +58,7 @@ for i in $(seq 1 60); do
     sleep 1
 done
 curl --silent --fail --max-time 5 "http://$OLLAMA_HOST/api/version" > /dev/null
-printf 'FROM %s\n' "$model_dir" > "$work/Modelfile"
+printf 'FROM %s\n' "$work/import" > "$work/Modelfile"
 ollama create vila-u-smoke --file "$work/Modelfile" --quantize Q2_K
 python3 - "$work/request.json" <<'PY'
 import bridge, json, sys
