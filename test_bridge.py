@@ -17,6 +17,7 @@ class FakeCore:
         return len(s.split())
     def generate(self, prompt, max_new_tokens, temperature, top_p, seed):
         self.prompt = prompt
+        self.max_new_tokens = max_new_tokens
         return dict(text="answer", prompt_tokens=self.count(prompt),
                     completion_tokens=1, finish_reason="stop", seconds=0.1)
 
@@ -60,9 +61,50 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["text"], "answer")
         self.assertTrue(core.prompt.endswith("USER: Question ASSISTANT:"))
         self.assertEqual(result["discarded_messages"], 0)
+        self.assertEqual(core.max_new_tokens, 10)
+
+    def test_default_uses_remaining_context(self):
+        core = FakeCore()
+        core.context = bridge.MAX_CONTEXT
+        result = bridge.chat_once(core, [
+            {"role": "user", "content": "Question"},
+            {"role": "assistant", "content": "Earlier answer"},
+            {"role": "user", "content": "Follow-up"},
+        ])
+        self.assertEqual(result["discarded_messages"], 0)
+        self.assertEqual(core.max_new_tokens, core.context - core.count(core.prompt))
+        self.assertGreater(core.max_new_tokens, 2048)
+
+    def test_auto_trims_only_when_no_completion_room(self):
+        core = FakeCore()
+        result = bridge.chat_once(core, [
+            {"role": "user", "content": "old " * 300},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "new"},
+        ])
+        self.assertEqual(result["discarded_messages"], 2)
+        self.assertEqual(core.max_new_tokens, core.context - core.count(core.prompt))
+
+    def test_completion_budget(self):
+        self.assertEqual(bridge.completion_budget(8192, 100), 8092)
+        self.assertEqual(bridge.completion_budget(8192, 100, 4096), 4096)
+        self.assertEqual(bridge.completion_budget(128, 127), 1)
+        for args in ((128, 128), (128, 129), (128, 100, 29)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                bridge.completion_budget(*args)
+
+    def test_cli_default_context_and_token_cap(self):
+        with patch.object(bridge, "HFCore") as core, patch.object(bridge, "repl") as repl:
+            bridge.main(["chat"])
+            self.assertEqual(core.call_args.args[2], bridge.MAX_CONTEXT)
+            self.assertIsNone(repl.call_args.args[1].max_new_tokens)
+            bridge.main(["--context", "4096", "chat", "--max-new-tokens", "3000"])
+            self.assertEqual(core.call_args.args[2], 4096)
+            self.assertEqual(repl.call_args.args[1].max_new_tokens, 3000)
 
     def test_invalid_generation_options(self):
-        for values in ((True,0.7,.9,None), (0,.7,.9,None), (1,float("nan"),.9,None),
+        for values in ((True,0.7,.9,None), (0,.7,.9,None), (8192,.7,.9,None),
+                       (1,float("nan"),.9,None),
                        (1,.7,0,None), (1,.7,.9,-1), (1,3,.9,None)):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 bridge.generation_options(*values)
@@ -78,8 +120,9 @@ class BridgeTests(unittest.TestCase):
             box["server"] = server
             ready.set()
             return server
+        core = FakeCore()
         with patch.object(bridge, "ThreadingHTTPServer", bind):
-            thread = threading.Thread(target=bridge.serve, args=(FakeCore(), 0), daemon=True)
+            thread = threading.Thread(target=bridge.serve, args=(core, 0), daemon=True)
             thread.start()
             self.assertTrue(ready.wait(5))
             server = box["server"]
@@ -95,6 +138,11 @@ class BridgeTests(unittest.TestCase):
                 out = post(payload)
                 self.assertEqual(out["choices"][0]["message"]["content"], "answer")
                 self.assertEqual(out["usage"]["completion_tokens"], 1)
+                self.assertEqual(core.max_new_tokens, 5)
+                for auto in ({k: v for k, v in payload.items() if k != "max_tokens"},
+                             {**payload, "max_tokens": None}):
+                    auto_out = post(auto)
+                    self.assertEqual(core.max_new_tokens, core.context - auto_out["usage"]["prompt_tokens"])
                 with self.assertRaises(urllib.error.HTTPError) as err:
                     post({**payload, "stream":True})
                 self.assertEqual(err.exception.code,400)

@@ -29,6 +29,7 @@ VISUAL = ("<im_start>", "<im_end>", "<vi_start>", "<vi_end>", "<image>", "<video
 CONTROL = VISUAL + ("<s>", "</s>", "<unk>")
 MODEL_ID = "vila-u-7b-256-text"
 MAX_BODY = 128 * 1024
+MAX_CONTEXT = 8192
 
 
 def clean(text):
@@ -187,8 +188,8 @@ class HFCore:
         self.torch = torch
         self.context = context
         self.device = torch.device(device)
-        if context < 128 or context > 8192:
-            raise ValueError("Context must be between 128 and 8192.")
+        if context < 128 or context > MAX_CONTEXT:
+            raise ValueError(f"Context must be between 128 and {MAX_CONTEXT}.")
         if self.device.type not in ("cpu", "cuda"):
             raise ValueError("Device must be cpu, cuda, or cuda:N.")
         if validate:
@@ -256,8 +257,7 @@ class HFCore:
         torch = self.torch
         input_ids = self.ids(prompt)
         n = len(input_ids)
-        if n + max_new_tokens > self.context:
-            raise ValueError("Prompt exceeds context budget.")
+        max_new_tokens = completion_budget(self.context, n, max_new_tokens)
         if seed is not None:
             torch.manual_seed(seed)
         x = torch.tensor([input_ids], device=self.device)
@@ -298,9 +298,20 @@ class HFCore:
                 "mean_logprob": lp/n}
 
 
+def completion_budget(context, prompt_tokens, max_tokens=None):
+    remaining = context - prompt_tokens
+    if remaining < 1:
+        raise ValueError("Prompt leaves no room for completion tokens.")
+    if max_tokens is None:
+        return remaining
+    if not 1 <= max_tokens <= remaining:
+        raise ValueError("Prompt exceeds context budget.")
+    return max_tokens
+
+
 def generation_options(max_tokens, temperature, top_p, seed):
-    if type(max_tokens) is not int or not 1 <= max_tokens <= 2048:
-        raise ValueError("max_tokens must be an integer in [1, 2048].")
+    if max_tokens is not None and (type(max_tokens) is not int or not 1 <= max_tokens < MAX_CONTEXT):
+        raise ValueError(f"max_tokens must be null (automatic) or an integer in [1, {MAX_CONTEXT-1}].")
     if type(temperature) not in (int, float) or not math.isfinite(temperature) or not 0 <= temperature <= 2:
         raise ValueError("temperature must be in [0, 2].")
     if type(top_p) not in (int, float) or not math.isfinite(top_p) or not 0 < top_p <= 1:
@@ -310,11 +321,15 @@ def generation_options(max_tokens, temperature, top_p, seed):
     return max_tokens, temperature, top_p, seed
 
 
-def chat_once(core, messages, max_tokens=128, temperature=0.7, top_p=0.9, seed=None):
-    opts = generation_options(max_tokens, temperature, top_p, seed)
+def chat_once(core, messages, max_tokens=None, temperature=0.7, top_p=0.9, seed=None):
+    max_tokens, temperature, top_p, seed = generation_options(max_tokens, temperature, top_p, seed)
     system, turns = validate_messages(messages)
-    prompt, _, dropped = fit_prompt(core.count, system, turns, core.context, max_tokens)
-    out = core.generate(prompt, *opts)
+    # Keep history whenever possible. With no explicit cap, fill the remaining
+    # context after the formatted prompt, leaving at least one output token.
+    reserve = 1 if max_tokens is None else max_tokens
+    prompt, n, dropped = fit_prompt(core.count, system, turns, core.context, reserve)
+    budget = completion_budget(core.context, n, max_tokens)
+    out = core.generate(prompt, budget, temperature, top_p, seed)
     out["discarded_messages"] = dropped
     return out
 
@@ -392,7 +407,7 @@ def serve(core, port):
                 if not lock.acquire(blocking=False):
                     return self.reply(429, {"error": {"message": "Model busy"}})
                 try:
-                    out = chat_once(core, req.get("messages"), req.get("max_tokens", 128),
+                    out = chat_once(core, req.get("messages"), req.get("max_tokens"),
                                     req.get("temperature", 0.7), req.get("top_p", 0.9), req.get("seed"))
                 finally:
                     lock.release()
@@ -425,7 +440,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model-dir", type=Path, default=ROOT)
     p.add_argument("--device", default="cuda")
-    p.add_argument("--context", type=int, default=2048)
+    p.add_argument("--context", type=int, default=MAX_CONTEXT,
+                   help="Total prompt + completion context (default: %(default)s).")
     p.add_argument("--dtype", choices=("auto", "bf16", "fp16", "fp32"), default="auto")
     # Explicit dev-only option prevents a toy checkpoint from masquerading as VILA-U.
     p.add_argument("--allow-other-llama", action="store_true", help=argparse.SUPPRESS)
@@ -439,7 +455,8 @@ def main(argv=None):
                                        "complete": "Raw text continuation (no conversation template)"}[mode])
         if mode != "chat":
             c.add_argument("text")
-        c.add_argument("--max-new-tokens", type=int, default=128)
+        c.add_argument("--max-new-tokens", type=int,
+                       help="Explicit output cap; default uses all remaining context.")
         c.add_argument("--temperature", type=float, default=0.7)
         c.add_argument("--top-p", type=float, default=0.9)
         c.add_argument("--seed", type=int)

@@ -52,7 +52,7 @@ python bridge.py chat
 
 This does not use a chat model as a translator. No remote inference, system-level installation, monkey patching, or video output. After fetching, runtime loads local safetensors with no remote code. `VILA_U_DIR` or `--model-dir /path/to/llm` selects an already downloaded local directory. All global flags precede the subcommand.
 
-Terminal commands: `/reset` clears the conversation; `/exit` exits. Older complete message pairs are dropped when the context budget is exceeded. The latest message is never silently truncated.
+Terminal commands: `/reset` clears the conversation; `/exit` exits. The default total context is 8,192 tokens. `chat`, `ask`, and `complete` use all remaining tokens after the actual tokenized prompt (including chat history and template), unless `--max-new-tokens` specifies a smaller cap. Generation still stops at EOS. Older complete message pairs are dropped when needed to fit the requested output budget (at least one token in automatic mode); the latest message is never silently truncated.
 
 ```bash
 # One-shot deterministic answer:
@@ -61,7 +61,7 @@ python bridge.py ask "A person comes home drenched and sets a closed umbrella by
 # No system prompt, conversation template, or assistant relay:
 python bridge.py complete "The glass slipped from the table and" --temperature 0
 
-# Increase context if needed:
+# Reduce context/output cap if needed:
 python bridge.py --context 4096 chat --max-new-tokens 256
 
 # Compare model-native conditional token log-likelihoods:
@@ -79,8 +79,10 @@ python bridge.py serve --port 8765
 ```bash
 curl -s http://127.0.0.1:8765/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"vila-u-7b-256-text","messages":[{"role":"user","content":"Why might a person avoid eye contact?"}],"max_tokens":128,"temperature":0}'
+  -d '{"model":"vila-u-7b-256-text","messages":[{"role":"user","content":"Why might a person avoid eye contact?"}],"temperature":0}'
 ```
+
+Omit `max_tokens` (or set it to `null`) to use the remaining context. An explicit positive integer is supported up to 8,191, provided the formatted prompt and requested completion fit the configured context.
 
 Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions`. Model stays resident; one request at a time; JSON text only; non-streaming; no tools, image input, or audio/video. Binds exclusively to loopback; no authentication is supplied. Not intended for public exposure.
 
@@ -94,7 +96,7 @@ The checkpoint index reports 6,738,448,384 language parameters (12.55 GiB of BF1
 | 4,096 | 14.55 GiB | ~16–20 GiB |
 | 8,192 | 16.55 GiB | ~19–23+ GiB |
 
-These are arithmetic estimates, **not measured 3090 performance**. Defaults: native BF16 (FP16 fallback), 2,048 context, one sequence, no visual modules. `--dtype fp16` is available. If GPU memory is already occupied, release it or use `--context 1024`. CPU fp32 needs more than 27 GiB available and much more time. The bridge checks approximate free memory before loading the indexed checkpoint and fails rather than falling back to CPU silently.
+These are arithmetic estimates, **not measured 3090 performance**. Defaults: native BF16 (FP16 fallback), 8,192 context, one sequence, no visual modules. `--dtype fp16` is available. If GPU memory is already occupied, release it or use `--context 2048` (or `--context 1024`). CPU fp32 needs more than 27 GiB available and much more time. The bridge checks approximate free memory before loading the indexed checkpoint and fails rather than falling back to CPU silently.
 
 ## Validation
 
