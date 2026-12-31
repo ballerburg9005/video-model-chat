@@ -15,6 +15,8 @@ python wan_dit_chat.py chat
 
 The requirements file does not list PyTorch, torchvision or torchaudio. Keep your existing CUDA-enabled PyTorch (2.4+ recommended; tested CPU forward on 2.6.0). The Wan requirements upgrade Hugging Face Hub to a version compatible with Diffusers; they do not require reinstalling VILA-U weights. Fetch downloads Wan's transformer and UMT5 text encoder, tokenizer, and small configs into `.models/wan/` (~21–23 GB of weights, allow at least 30 GB free disk). No VAE or 14B experts downloaded. No network use during inference except the optional local Ollama proposer.
 
+If a reused conda environment contains `peft==0.15.2`, Diffusers refuses to import. The requirements pin PEFT 0.17.1; to repair an existing installation without touching PyTorch or cached weights, run `python -m pip install --no-deps peft==0.17.1` and restart chat (no `fetch` needed).
+
 Manual chat asks for the question, a neutral scene description, and 2–8 plausible event continuations separated by `|`. Example:
 
 ```bash
