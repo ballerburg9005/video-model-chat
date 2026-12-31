@@ -312,7 +312,7 @@ def main(argv=None):
     parser.add_argument("--model-dir", type=Path, help="existing local Diffusers directory")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("fetch", help="download DiT + text encoder only (no VAE)")
-    for command in ("chat", "ask", "benchmark"):
+    for command in ("room", "chat", "ask", "benchmark"):
         p = sub.add_parser(command)
         p.add_argument("--device", default="cuda")
         p.add_argument("--encoder-device", choices=("swap", "cpu"), default="swap")
@@ -327,8 +327,13 @@ def main(argv=None):
         p.add_argument("--min-margin", type=float, default=0.005)
         p.add_argument("--min-agreement", type=float, default=2 / 3)
         p.add_argument("--json", action="store_true", help="print structured results")
-        if command in ("chat", "ask"):
-            p.add_argument("--proposer", help="optional local Ollama model; enumerates hypotheses only")
+        if command in ("room", "chat", "ask"):
+            p.add_argument("--proposer", help="optional local Ollama model; room also accepts auto for an installed small model")
+        if command == "room":
+            from wan_room import DEFAULT_ROOM
+            p.add_argument("--room-scene", default=DEFAULT_ROOM, help="persistent scene description")
+            p.add_argument("--history-turns", type=int, default=2, help="up to four recent text turns")
+            p.add_argument("--question", help="one-shot room interaction instead of interactive terminal")
         if command == "ask":
             p.add_argument("--scene", default="")
             p.add_argument("--question", required=True)
@@ -343,6 +348,11 @@ def main(argv=None):
     settings.validate()
     def progress(msg):
         print(msg, file=sys.stderr, flush=True)
+    if args.command == "room":
+        from wan_room import RoomSession, choose_local_proposer
+        session = RoomSession(args.room_scene, args.history_turns)
+        if args.proposer == "auto":
+            args.proposer = choose_local_proposer()
     readout = WanReadout(resolve_model(args.cache_dir, args.model_dir), args.device, args.encoder_device)
     def ask(scene, question, candidates):
         result = readout.ask(scene, candidates, settings, question, progress)
@@ -358,7 +368,63 @@ def main(argv=None):
         for c in candidates:
             progress("Proposer candidate: " + c)
         return scene, candidates
-    if args.command == "ask":
+    if args.command == "room":
+        from wan_room import propose_utterances, reaction_responses
+        progress("Room chat. You sit across from the conversation partner. /reset clears recent text; /quit exits.")
+        if args.proposer:
+            progress(f"{args.proposer} proposes spoken hypotheses; Wan ranks them. Speech semantics are unverified.")
+        else:
+            progress("Wan-only: selects visible reactions; no spoken words are generated. Optional --proposer MODEL supplies possible replies.")
+        def room_turn(q):
+            if args.proposer:
+                # Offload Wan before a local proposal model is asked to generate text.
+                readout.model.to("cpu")
+                gc.collect()
+                readout.torch.cuda.empty_cache()
+                responses = propose_utterances(args.proposer, q, session.history, session.room)
+            else:
+                responses = reaction_responses()
+            for response in responses:
+                progress(f"Hypothesis ({response.kind}): {response.text}")
+            def fits(prompt):
+                return len(readout.tokenizer(prompt, truncation=False).input_ids) <= MAX_TEXT_TOKENS
+            result = session.turn(q, responses, readout, settings, fits, progress, args.proposer)
+            if args.json:
+                print_result(result, True)
+            else:
+                selected = result["selected_response"]
+                if selected is None:
+                    print("\nWan: [ABSTAIN — no reliably separated response]")
+                elif result["response_kind"] == "proposed_utterance":
+                    print(f"\nWan-selected proposed reply: {selected}")
+                else:
+                    print(f"\nWan-selected reaction: {selected}")
+                for score in result["scores"]:
+                    print(f"  {score['flow_error_ratio']:.6f}  {score['candidate']}")
+                print(f"Margin: {result['margin']:.2%}; seed agreement: {result['seed_agreement']:.0%} (not probabilities)")
+                print(f"Peak CUDA: {result['peak_cuda_allocated_gib']:.2f} GiB allocated; "
+                      f"{result['peak_cuda_reserved_gib']:.2f} GiB reserved")
+            return result
+        if args.question is not None:
+            room_turn(args.question)
+        else:
+            while True:
+                try:
+                    q = input("\nYou: ").strip()
+                    if q in ("/quit", "/exit"):
+                        break
+                    if q == "/reset":
+                        session.reset()
+                        progress("Room text history cleared.")
+                        continue
+                    if q:
+                        room_turn(q)
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    break
+                except (ValueError, KeyError, OSError) as exc:
+                    progress(f"Room turn failed: {exc}")
+    elif args.command == "ask":
         if args.proposer and not args.scene and not args.candidate:
             scene, candidates = proposal(args.question)
         else:

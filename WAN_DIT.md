@@ -2,6 +2,30 @@
 
 Unlike VILA-U, Wan has no native vocabulary logits or text generation head. This readout uses the **actual frozen Wan2.2 TI2V 5B video diffusion transformer** to select between candidate event descriptions. It never uses the VAE, produces no video pixels, does not call a video-generation pipeline, and does not train any weights.
 
+## Room chat: no manual scene or hypotheses
+
+```bash
+python wan_dit_chat.py room
+```
+
+The room is a fixed living-room description with a seated conversation partner. Your current line becomes the visitor's quoted utterance, and up to two previous exchanges become text context in the next latent rollout. Type `/reset` to clear that history and `/quit` to exit. No images, speech audio, or persistent visual state are generated.
+
+In Wan-only mode (no extra model) the DiT automatically ranks four **predefined visible reactions**: attentive nod, disagreement, puzzled expression, or speaking/gesturing. It can abstain. These are reaction hypotheses, not newly generated dialogue.
+
+For actual candidate sentences instead, use an already-installed local Ollama model as a **proposal-only** component:
+
+```bash
+python wan_dit_chat.py room --proposer auto
+# or choose an installed model explicitly:
+python wan_dit_chat.py room --proposer YOUR_INSTALLED_OLLAMA_MODEL
+```
+
+`auto` chooses the smallest installed apparent non-embedding model of at most 8 GiB from the loopback Ollama server; no downloads are initiated. The proposer enumerates 2–4 short contrasting utterances; it never judges them. Wan's readout ranks the alternatives in the room scene, all with the same speaking behavior. Each candidate and score is shown. This does **not** make Wan a native text model. Wan was not trained with an audio or language-output head, and the semantic quality of ranking dialogue text is unverified. The system may choose an incorrect sentence or abstain; it cannot invent words beyond the proposals.
+
+Options: `--room-scene '...'` sets the room, `--history-turns 0..4` adjusts text memory, and `--question 'Hello'` performs one turn without the input loop. The original `chat` and `ask` modes remain intact. No additional libraries or Wan weights are required.
+
+For reference, the user's initial water experiment ranked the incorrect rigid-cube hypothesis first (1.004281 vs 1.005387 for the spreading-water hypothesis); the 0.11% margin correctly triggered abstention. Observed peak CUDA memory was 10.64 GiB allocated / 10.67 GiB reserved on their RTX 3090. This verifies that specific configuration ran, not that the readout understands physics or dialogue.
+
 ## Run (existing conda environment, RTX 3090)
 
 ```bash
@@ -65,7 +89,7 @@ python wan_dit_chat.py chat --height 256 --width 384 --frames 17 --steps 8 --see
 
 ```bash
 python wan_dit_chat.py benchmark --json
-python -m unittest test_wan_dit_chat test_bridge -v
+python -m unittest test_wan_room test_wan_dit_chat test_bridge -v
 python smoke_wan.py
 ```
 
